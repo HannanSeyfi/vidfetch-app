@@ -13,6 +13,22 @@ fun normalizedHost(value: String): String? = runCatching {
 
 fun domainMatches(host: String, domain: String): Boolean = host == domain || host.endsWith(".$domain")
 
+internal fun downloadSourceKey(value: String): String {
+    val url = value.trim().substringBefore('#')
+    val host = normalizedHost(url) ?: return url
+    if (host != "youtu.be" && !domainMatches(host, "youtube.com") && !domainMatches(host, "youtube-nocookie.com")) return url
+    val uri = URI(url)
+    val path = uri.path.orEmpty().trim('/').split('/')
+    val id = when {
+        host == "youtu.be" -> path.firstOrNull()
+        path.firstOrNull() == "watch" -> uri.rawQuery.orEmpty().split('&')
+            .firstOrNull { it.startsWith("v=") }?.substringAfter('=')
+        path.firstOrNull() in listOf("shorts", "embed", "live") -> path.getOrNull(1)
+        else -> null
+    }
+    return if (id != null && id.matches(Regex("[A-Za-z0-9_-]{11}"))) "youtube:$id" else url
+}
+
 fun siteForUrl(value: String): String? {
     val host = normalizedHost(value) ?: return null
     return when {

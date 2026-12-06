@@ -1,11 +1,14 @@
 package com.vidfetch.app.widget
 
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -18,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vidfetch.app.HomeScreen
 import com.vidfetch.app.MainActivity
+import com.vidfetch.app.TransferSnackbar
 import com.vidfetch.app.VidFetchViewModel
 import com.vidfetch.app.service.DownloadState
 
@@ -46,10 +50,13 @@ class WidgetDownloadActivity : MainActivity() {
         val dark = getSharedPreferences("vidfetch_settings", 0).getBoolean("dark_theme", isSystemInDarkTheme())
         MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
             LaunchedEffect(sharedLink.value) { model.acceptSharedUrl(sharedLink.value) }
-            androidx.compose.material3.Surface {
-                Column(Modifier.fillMaxSize()) {
+            Scaffold(snackbarHost = { TransferSnackbar(progress) }) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
                     TextButton(onClick = ::finish) { Text("Close") }
-                    HomeScreen(Modifier.weight(1f), state, progress, model::setUrl, model::setSelected, model::analyze, ::beginDownload, model::togglePlaylistEntry, model::selectPlaylistAll, ::beginBatch)
+                    HomeScreen(Modifier.weight(1f), state, progress, model, ::beginDownload, ::beginBatch) {
+                        startActivity(Intent(this@WidgetDownloadActivity, MainActivity::class.java).setAction(MainActivity.OPEN_DOWNLOADS))
+                        finish()
+                    }
                 }
             }
         }

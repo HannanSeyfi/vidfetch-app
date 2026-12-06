@@ -6,6 +6,16 @@ import org.junit.Test
 import kotlin.concurrent.thread
 
 class DownloadStateTest {
+    @Test fun repeatedYouTubeLinksReuseTheSameUnfinishedTransferWithoutBlockingRetries() {
+        val first = DownloadItem("1", "Video", "720p", url = "https://youtu.be/abcdefghijk?t=8", height = 720)
+        val alias = first.copy(id = "2", url = "https://www.youtube.com/watch?v=abcdefghijk&list=PL123")
+        val otherQuality = alias.copy(id = "3", height = 1080)
+        val audio = alias.copy(id = "4", height = null, audioOnly = true)
+        assertEquals(listOf(otherQuality, audio), newDownloads(listOf(first.copy(status = DownloadStatus.PAUSED)),
+            listOf(alias, otherQuality, audio)))
+        assertEquals(listOf(alias), newDownloads(listOf(first.copy(status = DownloadStatus.FAILED)), listOf(alias, first)))
+        assertEquals(listOf(alias), newDownloads(listOf(first.copy(status = DownloadStatus.COMPLETED)), listOf(alias)))
+    }
     @Test fun newSingleSubmissionTakesATurnAheadOfPlaylistAndPausedRowsStayHeld() {
         val tracker = DownloadTracker()
         val scheduler = DownloadScheduler()

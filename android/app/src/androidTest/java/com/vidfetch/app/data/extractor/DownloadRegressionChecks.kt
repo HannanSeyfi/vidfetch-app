@@ -34,7 +34,8 @@ internal fun checkYoutubeSeparateStreams() = runBlocking {
         FixtureServer(folder).use { server ->
             for (height in listOf(null, 240, 360, 480)) {
                 val template = File(folder, "result-${height ?: "best"}.%(ext)s").absolutePath
-                val arguments = repository.downloadArguments(null, "https://www.youtube.com/watch?v=synthetic-video", height, template)
+                val arguments = repository.downloadArguments(null, "https://www.youtube.com/watch?v=synthetic-video",
+                    height, template, exactHeight = height != null)
                 val config = File(folder, "arguments.json").apply { writeText(JSONArray(arguments).toString()) }
                 val output = ExtractorRuntime.python(context, listOf(script.absolutePath, ExtractorRuntime.engineFile(context).absolutePath,
                     "http://127.0.0.1:${server.port}", config.absolutePath))
@@ -49,6 +50,16 @@ internal fun checkYoutubeSeparateStreams() = runBlocking {
                 """.trimIndent(), "$native/libffprobe.so", result.file.absolutePath))
                 assertTrue(streams.contains("video") && streams.contains("audio"))
             }
+            val unavailable = File(folder, "unavailable.%(ext)s").absolutePath
+            val strict = repository.downloadArguments(null, "https://www.youtube.com/watch?v=synthetic-video",
+                720, unavailable, exactHeight = true)
+            val strictConfig = File(folder, "strict-arguments.json").apply { writeText(JSONArray(strict).toString()) }
+            val failure = runCatching {
+                ExtractorRuntime.python(context, listOf(script.absolutePath, ExtractorRuntime.engineFile(context).absolutePath,
+                    "http://127.0.0.1:${server.port}", strictConfig.absolutePath))
+            }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("Requested format is not available"))
+            assertFalse(folder.listFiles().orEmpty().any { it.name.startsWith("unavailable.") })
             val audio = File(folder, "audio.webm")
             val error = runCatching { repository.completedDownload("VIDFETCH_FILE:${JSONArray().put(audio.absolutePath).toString().removePrefix("[").removeSuffix("]")}", File(folder, "invalid.%(ext)s").absolutePath) }.exceptionOrNull()
             assertTrue(error?.message.orEmpty().contains("no video stream"))

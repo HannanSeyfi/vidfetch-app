@@ -5,6 +5,8 @@ import android.util.AtomicFile
 import com.vidfetch.app.data.storage.DownloadedMediaRepository
 import com.vidfetch.app.domain.DownloadStatus
 import com.vidfetch.app.domain.DownloadStatus.*
+import com.vidfetch.app.domain.TransferReading
+import com.vidfetch.app.domain.downloadSourceKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -26,17 +28,33 @@ data class DownloadItem(
     val group: String = id,
     val restart: Boolean = false,
     val resume: Boolean = false,
+    val exactHeight: Boolean = false,
+    val bytesPerSecond: Double? = null,
+    val secondsRemaining: Long? = null,
 ) {
     val active get() = status in setOf(QUEUED, DOWNLOADING, PAUSING, CANCELLING, MERGING, SAVING)
     val unfinished get() = active || status == PAUSED || status == RESTART_REQUIRED
     val canPause get() = status == QUEUED || status == DOWNLOADING
     val canCancel get() = unfinished && status != CANCELLING
+    internal val sourceKey get() = downloadSourceKey(url)
+    internal fun transferDetails() = TransferReading(percent, bytesPerSecond, secondsRemaining).details()
 }
+
+private data class DownloadKey(val source: String, val height: Int?, val audioOnly: Boolean, val exact: Boolean)
+
+internal fun newDownloads(existing: List<DownloadItem>, requested: List<DownloadItem>): List<DownloadItem> {
+    fun DownloadItem.key() = DownloadKey(sourceKey, height, audioOnly, exactHeight)
+    val pending = existing.filter { it.unfinished }.mapTo(HashSet()) { it.key() }
+    return requested.filter { pending.add(it.key()) }
+}
+
+data class DownloadFailure(val id: String, val title: String, val message: String)
 
 data class DownloadProgress(
     val downloads: List<DownloadItem> = emptyList(),
     val message: String? = null,
     val completion: Long = 0,
+    val failure: DownloadFailure? = null,
 ) {
     val active get() = downloads.any { it.active }
 }
@@ -65,10 +83,13 @@ open class DownloadTracker {
     }
 
     fun status(id: String, status: DownloadStatus, message: String? = null) =
-        change(id) { it.copy(status = status, message = message) }
+        change(id) { it.copy(status = status, message = message, bytesPerSecond = null, secondsRemaining = null) }
 
-    fun advanced(id: String, percent: Int) = change(id) {
-        if (it.status == DOWNLOADING) it.copy(percent = percent.coerceIn(0, 99)) else it
+    fun advanced(id: String, percent: Int) = advanced(id, TransferReading(percent.coerceIn(0, 99), null, null))
+
+    internal fun advanced(id: String, reading: TransferReading) = change(id) {
+        if (it.status == DOWNLOADING) it.copy(percent = reading.percent ?: it.percent,
+            bytesPerSecond = reading.bytesPerSecond, secondsRemaining = reading.secondsRemaining) else it
     }
 
     fun requeue(id: String, restart: Boolean) = mutable.update { state ->
@@ -83,7 +104,14 @@ open class DownloadTracker {
     fun restarted(id: String) = change(id) { it.copy(restart = false) }
 
     fun cancelled(id: String) = status(id, CANCELLED)
-    fun failed(id: String, message: String) = status(id, FAILED, message)
+    fun failed(id: String, message: String) = mutable.update { state ->
+        val item = state.downloads.firstOrNull { it.id == id && it.unfinished } ?: return@update state
+        state.copy(downloads = state.downloads.map {
+            if (it.id == id) it.copy(status = FAILED, message = message, bytesPerSecond = null, secondsRemaining = null) else it
+        }, failure = DownloadFailure(id, item.title, message))
+    }
+
+    fun dismissFailure(id: String) = mutable.update { if (it.failure?.id == id) it.copy(failure = null) else it }
 
     fun finished(id: String, message: String) = mutable.update { state ->
         if (state.downloads.none { it.id == id && it.unfinished }) return@update state
@@ -146,6 +174,7 @@ object DownloadState : DownloadTracker() {
                     audioOnly = entry.optBoolean("audio"),
                     group = entry.optString("group", id),
                     restart = entry.optBoolean("restart"),
+                    exactHeight = entry.optBoolean("exactHeight"),
                 )
             }.getOrNull()
         }
@@ -159,7 +188,7 @@ object DownloadState : DownloadTracker() {
             array.put(JSONObject().put("id", item.id).put("title", item.title).put("quality", item.quality)
                 .put("status", item.status.name).put("percent", item.percent).put("url", item.url)
                 .put("height", item.height).put("audio", item.audioOnly).put("group", item.group)
-                .put("restart", item.restart))
+                .put("restart", item.restart).put("exactHeight", item.exactHeight))
         }
         val stream = file.startWrite()
         try {

@@ -12,6 +12,7 @@ import java.io.File
 
 data class DownloadResult(val height: Int?, val file: File)
 internal class RestartRequired : IllegalStateException()
+internal class PlaylistResolutionUnavailable(val height: Int) : IllegalStateException()
 
 interface YtDlpRepository {
     suspend fun analyze(url: String): VideoInfo
@@ -63,28 +64,36 @@ class YtDlpRepositoryImpl(private val context: Context) : YtDlpRepository {
             val available = id.matches(Regex("[A-Za-z0-9_-]{11}")) &&
                 name !in setOf("[Private video]", "[Deleted video]", "Unavailable video") &&
                 item?.optString("availability") != "private"
-            PlaylistEntry(index, name, if (available) "https://www.youtube.com/watch?v=$id" else null)
+            val thumbnail = item?.optString("thumbnail")?.takeIf { it.startsWith("https://") }
+                ?: if (available) "https://i.ytimg.com/vi/$id/mqdefault.jpg" else null
+            PlaylistEntry(index, name, if (available) "https://www.youtube.com/watch?v=$id" else null, thumbnail)
         }, incomplete)
 
     internal suspend fun downloadManaged(
         url: String, height: Int?, output: String, audioOnly: Boolean, resume: Boolean, hadProgress: Boolean,
-        preparing: () -> Unit, progress: (Int) -> Unit,
+        preparing: () -> Unit, exactHeight: Boolean = false, onReading: ((TransferReading) -> Unit)? = null,
+        progress: ((Int) -> Unit)? = null,
     ): DownloadResult = withContext(Dispatchers.IO) {
         try {
             withCookies(url) { cookie ->
                 extractWithCompatibility(url) { attempt ->
-                    val arguments = downloadArguments(cookie, url, height, output, audioOnly, attempt.chrome)
+                    val arguments = downloadArguments(cookie, url, height, output, audioOnly, attempt.chrome, exactHeight)
                     val result = ExtractorRuntime.run(
                         context, arguments, progress, attempt.backend,
                         transfer = File(output).parentFile, hadProgress = hadProgress, resume = resume,
-                        onPreparing = preparing,
+                        onPreparing = preparing, onReading = onReading,
                     )
                     preparing()
-                    completedDownload(result, output, audioOnly)
+                    completedDownload(result, output, audioOnly).also {
+                        if (exactHeight && height != null && it.height != height) throw PlaylistResolutionUnavailable(height)
+                    }
                 }
             }
         } catch (error: IllegalStateException) {
             if ("VIDFETCH_RESTART_REQUIRED" in error.message.orEmpty()) throw RestartRequired()
+            if (exactHeight && height != null && "Requested format is not available" in error.message.orEmpty()) {
+                throw PlaylistResolutionUnavailable(height)
+            }
             throw error
         }
     }
@@ -100,7 +109,8 @@ class YtDlpRepositoryImpl(private val context: Context) : YtDlpRepository {
 
     internal fun analysisArguments(cookie: File?, url: String, chrome: Boolean = siteForUrl(url) == "reddit.com") = baseArguments(cookie, chrome) + listOf("--dump-single-json", "--skip-download", "--", url)
 
-    internal fun downloadArguments(cookie: File?, url: String, height: Int?, outputTemplate: String, audioOnly: Boolean = false, chrome: Boolean = siteForUrl(url) == "reddit.com"): List<String> {
+    internal fun downloadArguments(cookie: File?, url: String, height: Int?, outputTemplate: String, audioOnly: Boolean = false,
+        chrome: Boolean = siteForUrl(url) == "reddit.com", exactHeight: Boolean = false): List<String> {
         // Any retried site request starts clean, including a retry on the modern runtime.
         val restart = if (supportsCompatibility(url)) listOf("--force-overwrites", "--no-continue") else emptyList()
         val processing = if (audioOnly) listOf("--extract-audio", "--audio-format", "m4a", "--audio-quality", "0") else {
@@ -108,8 +118,9 @@ class YtDlpRepositoryImpl(private val context: Context) : YtDlpRepository {
             youtube + listOf("--merge-output-format", "mp4")
         }
         return baseArguments(cookie, chrome) + restart + processing + listOf(
-            "-f", selectorFor(height, url, audioOnly), "-o", outputTemplate,
-            "--newline", "--progress", "--progress-template", "download:VIDFETCH_PROGRESS:%(progress._percent_str)s",
+            "-f", selectorFor(height, url, audioOnly, exactHeight), "-o", outputTemplate,
+            "--newline", "--progress", "--progress-template",
+            "download:VIDFETCH_PROGRESS:%(progress._percent_str)s|%(progress.speed)s|%(progress.eta)s",
             "--progress-template", "postprocess:VIDFETCH_PREPARING:%(progress.status)s",
             "--print", "after_move:VIDFETCH_HEIGHT:%(height)s",
             "--print", "after_move:VIDFETCH_FILE:%(filepath)j", "--", url,

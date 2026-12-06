@@ -4,9 +4,9 @@ Native Kotlin/Jetpack Compose implementation for Android 7.0+ (minSdk 24), compi
 
 ## Downloads and home-screen widget
 
-Paste or share a YouTube playlist link, tap **Analyze**, and check the videos to save. **Select all** selects every available video. Tap **Download selected**, then choose **Best available video** or **Audio only**. Regular YouTube watch links open the individual video picker. Private or deleted videos that YouTube identifies are disabled.
+Paste or share a YouTube playlist link, tap **Analyze**, and check the videos to save. **Select all** selects every available video. Tap **Quality** next to a thumbnail to choose a format for that video, or choose **Use batch quality** to clear its override. **Download selected** applies the batch quality to the other checked videos. A specific resolution selected for an individual video is required. If it becomes unavailable, choose another quality for that video.
 
-Two transfers can run at once. Each video has its own row in **Downloads**. You can analyze and queue a new link while downloads continue. The queue rotates between submissions so a playlist does not need to finish before a standalone video gets a turn.
+Two transfers can run at once. Downloads shows unfinished transfers above saved files, with speed and estimated time remaining when reported by the source. Submitting the same video and quality while it is already queued, active, or paused reuses the existing transfer. You can queue a new link while downloads continue. The queue rotates between submissions so a standalone video can get a turn before a playlist finishes.
 
 Tap **Pause** to hold a queued or downloading video and keep its partial files. Tap **Resume** to return it to the queue. If the source or partial files no longer support resuming, the row shows **Restart required**. Tap **Restart** to begin that video again. **Cancel** removes the job and its unfinished files without affecting other transfers. The app restores unfinished jobs when you reopen it. Select the jobs you want to resume. Saved files remain available in Downloads/VidFetch.
 

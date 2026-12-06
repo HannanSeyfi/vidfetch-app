@@ -38,6 +38,7 @@ class ExtractorRuntimeTest {
         assertEquals(listOf(0, 1, 2, 3), playlist.entries.map { it.index })
         assertEquals(playlist.entries[0].url, playlist.entries[1].url)
         assertNotNull(playlist.entries[0].url)
+        assertEquals("https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg", playlist.entries[0].thumbnailUrl)
         assertNull(playlist.entries[2].url)
         assertNull(playlist.entries[3].url)
         assertTrue(playlist.incomplete)

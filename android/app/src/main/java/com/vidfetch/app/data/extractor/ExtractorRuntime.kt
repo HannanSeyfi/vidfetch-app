@@ -1,6 +1,8 @@
 package com.vidfetch.app.data.extractor
 
 import android.content.Context
+import com.vidfetch.app.domain.TransferReading
+import com.vidfetch.app.domain.parseTransferReading
 import android.system.Os
 import android.system.OsConstants
 import com.vidfetch.app.BuildConfig
@@ -37,7 +39,7 @@ internal object ExtractorRuntime {
         context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null,
         backend: ExtractorBackend = ExtractorBackend.CURRENT, transfer: File? = null,
         hadProgress: Boolean = false, resume: Boolean = false, onPreparing: (() -> Unit)? = null,
-        onLine: ((String) -> Unit)? = null,
+        onLine: ((String) -> Unit)? = null, onReading: ((TransferReading) -> Unit)? = null,
     ): String = withContext(Dispatchers.IO) {
         operations.withPermit {
             mutex.withLock {
@@ -49,7 +51,7 @@ internal object ExtractorRuntime {
                 listOf(File(root(context), "startup/vidfetch_transfer.py").absolutePath) +
                     engine + listOf(transfer.absolutePath, resume.toString(), hadProgress.toString())
             }
-            execute(context, command + arguments, progress, backend, onPreparing, onLine)
+            execute(context, command + arguments, progress, backend, onPreparing, onLine, onReading)
         }
     }
 
@@ -236,7 +238,8 @@ internal object ExtractorRuntime {
     }.getOrNull()
 
     private suspend fun execute(context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null, backend: ExtractorBackend = ExtractorBackend.CURRENT,
-        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null): String {
+        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null,
+        onReading: ((TransferReading) -> Unit)? = null): String {
         val compatible = backend == ExtractorBackend.COMPATIBILITY
         val runtimeRoot = if (compatible) compatibilityRoot(context) else root(context)
         val native = File(context.applicationInfo.nativeLibraryDir)
@@ -259,11 +262,12 @@ internal object ExtractorRuntime {
             put("TMPDIR", context.cacheDir.absolutePath)
             put("PATH", "${native.absolutePath}:${python.absolutePath}/bin:${get("PATH").orEmpty()}")
         }
-        return executeProcess(builder, progress, onPreparing, onLine)
+        return executeProcess(builder, progress, onPreparing, onLine, onReading)
     }
 
     private suspend fun executeProcess(builder: ProcessBuilder, progress: ((Int) -> Unit)? = null,
-        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null): String = runInterruptible {
+        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null,
+        onReading: ((TransferReading) -> Unit)? = null): String = runInterruptible {
         val process = builder.start()
         val group = AtomicInteger(0)
         val groupReady = CountDownLatch(1)
@@ -276,7 +280,9 @@ internal object ExtractorRuntime {
                         line.substringAfter(':').toIntOrNull()?.takeIf { it > 1 }?.let(group::set)
                         groupReady.countDown()
                     } else if (line.startsWith("VIDFETCH_PROGRESS:")) {
-                        Regex("([0-9.]+)%").find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.toInt()?.let { progress?.invoke(it.coerceIn(0, 100)) }
+                        val reading = parseTransferReading(line.substringAfter(':'))
+                        reading.percent?.let { progress?.invoke(it) }
+                        onReading?.invoke(reading)
                     } else if (line.startsWith("VIDFETCH_PREPARING:")) {
                         onPreparing?.invoke()
                     } else if (onLine != null) {
