@@ -83,7 +83,12 @@ internal fun checkManagedResume() = runBlocking {
             val receiving = CompletableDeferred<Unit>()
             val downloading = async {
                 repository.downloadManaged(url, null, output, false, resume = false, hadProgress = false,
-                    preparing = {}) { if (it in 10..80) receiving.complete(Unit) }
+                    preparing = {}, onReading = { reading ->
+                        if (reading.percent?.let { it in 10..80 } == true &&
+                            reading.bytesPerSecond != null && reading.secondsRemaining != null) {
+                            receiving.complete(Unit)
+                        }
+                    })
             }
             try {
                 withTimeout(30_000) { receiving.await() }

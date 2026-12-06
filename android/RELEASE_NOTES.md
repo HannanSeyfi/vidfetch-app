@@ -1,8 +1,7 @@
-VidFetch 0.5.0 adds YouTube playlist downloads to Android.
+VidFetch 0.5.1 makes download controls more compact and adds playlist thumbnails and per-video quality.
 
-- Paste or share a playlist link and choose which videos to save. Download the selection as video or audio.
-- Pause, resume, or cancel each download independently. Paused jobs keep their partial files on the device and can be resumed from Downloads after reopening the app.
-- Two transfers can run at once. Submit new links while a playlist is downloading and see progress for each video.
-- Some sources require a restart. VidFetch asks before starting the download again.
+- Home and Downloads show unfinished transfers. Download notifications clear when a job finishes, fails, pauses, or is cancelled.
+- Active downloads show speed and estimated time remaining when available. Submitting the same video and quality reuses an unfinished transfer.
+- Choose a quality beside any playlist video to override the batch setting. If a specifically chosen resolution is unavailable, the app asks you to choose another quality.
 
-Choose **VidFetch_v8a_0.5.0.apk** for most Android phones, or **VidFetch_v7a_0.5.0.apk** for 32-bit ARM phones. Both require Android 7.0 or later.
+Choose **VidFetch_v8a_0.5.1.apk** for most Android phones or **VidFetch_v7a_0.5.1.apk** for 32-bit ARM phones. Both require Android 7.0 or later.

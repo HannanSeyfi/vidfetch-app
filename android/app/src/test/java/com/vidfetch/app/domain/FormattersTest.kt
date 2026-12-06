@@ -4,6 +4,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FormattersTest {
+    @Test fun transferReadingFormatsSpeedAndTimeWithoutInventingUnknownValues() {
+        val reading = parseTransferReading(" 38.9%|1572864.0|73")
+        assertEquals(38, reading.percent)
+        assertEquals("1.5 MB/s · 1:13 left", reading.details())
+        assertEquals("800 B/s", parseTransferReading("NA|800|NA").details())
+        assertEquals("", parseTransferReading("NA|NaN|-1").details())
+    }
+
+    @Test fun playlistUsesEachOverrideBeforeApplyingTheBatchDefault() {
+        val best = VideoQuality(null, "Best", null)
+        val audio = VideoQuality(null, "Audio", null, audioOnly = true)
+        val hd = VideoQuality(720, "720p", null)
+        val playlist = PlaylistInfo("Mix", listOf(
+            PlaylistEntry(1, "First", "video-1"), PlaylistEntry(2, "Second", "video-2"),
+            PlaylistEntry(3, "Third", "video-3"), PlaylistEntry(4, "Skipped", "video-4"),
+        ))
+        val selected = setOf(1, 2, 3)
+        assertEquals(listOf(hd, best, audio), playlist.downloads(selected, mapOf(1 to hd, 2 to best), audio).map { it.quality })
+        val videoDefault = playlist.downloads(selected, mapOf(1 to hd, 2 to audio), best)
+        assertEquals(listOf(hd, audio, best), videoDefault.map { it.quality })
+        assertEquals(listOf(true, false, false), videoDefault.map { it.exactHeight })
+        val strict = selectorFor(720, "https://youtu.be/abcdefghijk", exactHeight = true)
+        assertTrue(strict.split('/').all { "[height=720]" in it })
+        assertFalse("height<=" in strict)
+    }
     @Test fun durationIsReadable() { assertEquals("1:13:45", formatDuration(4425)); assertEquals("3:42", formatDuration(222)) }
     @Test fun qualityGroupsDuplicatesAndSorts() { val f = listOf(VideoFormat("a", 720, null, null, null, null, null, 2L, null, null, true, false), VideoFormat("b", 1080, null, null, null, null, null, 3L, null, null, true, false), VideoFormat("c", 1080, null, null, null, null, null, 4L, null, null, true, false)); assertEquals(listOf(null, 1080, 720), qualities(f).map { it.height }) }
     @Test fun exactSelectorPrefersExactHeight() { assertTrue(selectorFor(1080).contains("height=1080")); assertEquals("bestvideo*+bestaudio/best", selectorFor(null)) }

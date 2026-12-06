@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.vidfetch.app.MainActivity
+import com.vidfetch.app.R
 import com.vidfetch.app.service.DownloadService
 import com.vidfetch.app.service.DownloadState
 import com.vidfetch.app.service.DownloadItem
@@ -23,11 +24,14 @@ class DownloadNotifier(private val context: Context) {
 
     fun summary(): Notification {
         ensureChannel()
-        val count = DownloadState.progress.value.downloads.count { it.active }
+        val transfers = DownloadState.progress.value.downloads
+        val queued = transfers.count { it.status == QUEUED }
+        val active = transfers.count { it.active && it.status != QUEUED }
+        val summary = if (queued > 0) "$active active · $queued queued" else "$active active"
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("VidFetch downloads")
-            .setContentText("$count active · Tap to view downloads")
+            .setContentText(summary)
             .setContentIntent(open()).setOngoing(true).setOnlyAlertOnce(true)
             .setGroup(GROUP).setGroupSummary(true).build()
     }
@@ -44,8 +48,6 @@ class DownloadNotifier(private val context: Context) {
             QUEUED -> "Waiting for a download slot"
             DOWNLOADING -> item.percent?.let { "Downloading · $it%" } ?: "Downloading"
             PAUSING -> "Pausing…"
-            PAUSED -> item.percent?.let { "Paused at $it%" } ?: "Paused"
-            RESTART_REQUIRED -> "Restart required"
             MERGING -> "Preparing…"
             SAVING -> "Saving to Downloads/VidFetch…"
             CANCELLING -> "Cancelling…"
@@ -55,26 +57,20 @@ class DownloadNotifier(private val context: Context) {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(item.title).setContentText(text).setContentIntent(open())
             .setGroup(GROUP).setOngoing(item.active).setOnlyAlertOnce(true)
-        if (item.status == DOWNLOADING || item.status == PAUSED && item.percent != null) {
+        if (item.status == DOWNLOADING) {
             builder.setProgress(100, item.percent ?: 0, item.percent == null)
+            val reading = item.transferDetails()
+            if (reading.isNotBlank()) builder.setContentText("$text · $reading")
         }
-        if (item.canPause) builder.addAction(android.R.drawable.ic_media_pause, "Pause", command(DownloadService.PAUSE))
-        if (item.status == PAUSED || item.status == RESTART_REQUIRED) {
-            builder.addAction(android.R.drawable.ic_media_play, "Open Downloads", open())
-        }
-        if (item.canCancel) builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", command(DownloadService.CANCEL))
+        if (item.canPause) builder.addAction(R.drawable.ic_pause, "Pause", command(DownloadService.PAUSE))
+        if (item.canCancel) builder.addAction(R.drawable.ic_cancel, "Cancel", command(DownloadService.CANCEL))
         manager.notify(id, TASK_ID, builder.build())
     }
 
     fun cancel(id: String) = manager.cancel(id, TASK_ID)
 
-    fun finished(id: String, title: String, success: Boolean) {
-        ensureChannel()
-        manager.notify(id, TASK_ID, NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(if (success) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
-            .setContentTitle(if (success) "Download complete" else "Download failed")
-            .setContentText(title).setContentIntent(open())
-            .setGroup(GROUP).setAutoCancel(true).build())
+    fun clearStale() {
+        manager.activeNotifications.filter { it.id == ID || it.id == TASK_ID }.forEach { manager.cancel(it.tag, it.id) }
     }
 
     private fun ensureChannel() {

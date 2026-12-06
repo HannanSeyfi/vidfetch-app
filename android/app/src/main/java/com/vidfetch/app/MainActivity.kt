@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,6 +65,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -88,6 +92,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,7 +108,8 @@ import coil.request.videoFrameMillis
 import com.vidfetch.app.data.storage.DownloadedMedia
 import com.vidfetch.app.domain.VideoInfo
 import com.vidfetch.app.domain.VideoQuality
-import com.vidfetch.app.domain.PlaylistEntry
+import com.vidfetch.app.domain.PlaylistDownload
+import com.vidfetch.app.domain.downloads
 import com.vidfetch.app.domain.DownloadStatus
 import com.vidfetch.app.domain.formatDuration
 import com.vidfetch.app.domain.formatBytes
@@ -152,10 +159,11 @@ open class MainActivity : ComponentActivity() {
         beginDownloads(listOf(downloadItem(id, id, video.webpageUrl, video.title, quality)))
     }
 
-    protected fun beginBatch(videos: List<PlaylistEntry>, quality: VideoQuality) {
+    protected fun beginBatch(videos: List<PlaylistDownload>) {
         val group = UUID.randomUUID().toString()
-        beginDownloads(videos.mapNotNull { entry ->
-            entry.url?.let { downloadItem(UUID.randomUUID().toString(), group, it, entry.title, quality) }
+        beginDownloads(videos.map { video ->
+            downloadItem(UUID.randomUUID().toString(), group, video.url, video.title, video.quality)
+                .copy(exactHeight = video.exactHeight)
         })
     }
 
@@ -172,7 +180,10 @@ open class MainActivity : ComponentActivity() {
 
     private fun startDownloads(downloads: List<DownloadItem>) {
         try {
-            DownloadService.enqueue(this, downloads)
+            if (DownloadService.enqueue(this, downloads) == 0) {
+                Toast.makeText(this, "Already in Downloads.", Toast.LENGTH_SHORT).show()
+                return
+            }
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -197,7 +208,7 @@ open class MainActivity : ComponentActivity() {
     sharedUrl: String,
     downloadsRequest: Int,
     startDownload: (VideoInfo, VideoQuality) -> Unit,
-    startBatch: (List<PlaylistEntry>, VideoQuality) -> Unit,
+    startBatch: (List<PlaylistDownload>) -> Unit,
 ) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("vidfetch_settings", 0) }
@@ -220,7 +231,7 @@ open class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(sharedUrl) { model.acceptSharedUrl(sharedUrl) }
         LaunchedEffect(downloadsRequest) { if (downloadsRequest > 0) tab = 1 }
-        Scaffold(bottomBar = {
+        Scaffold(snackbarHost = { TransferSnackbar(progress) }, bottomBar = {
             NavigationBar {
                 listOf(Triple("Home", Icons.Default.Home, 0), Triple("Downloads", Icons.Default.Download, 1), Triple("Settings", Icons.Default.Settings, 2)).forEach { (label, icon, index) ->
                     NavigationBarItem(selected = tab == index, onClick = {
@@ -235,7 +246,7 @@ open class MainActivity : ComponentActivity() {
             }
         }) { padding ->
             when (tab) {
-                0 -> HomeScreen(Modifier.padding(padding), state, progress, model::setUrl, model::setSelected, model::analyze, startDownload, model::togglePlaylistEntry, model::selectPlaylistAll, startBatch)
+                0 -> HomeScreen(Modifier.padding(padding), state, progress, model, startDownload, startBatch) { tab = 1 }
                 1 -> DownloadsScreen(Modifier.padding(padding), state, progress, model::refreshDownloads, {
                     folderPicker.launch(DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:${Environment.DIRECTORY_DOWNLOADS}/VidFetch"))
                 }, model::open, model::share, model::delete, model::rename)
@@ -249,13 +260,10 @@ open class MainActivity : ComponentActivity() {
     modifier: Modifier,
     state: VidFetchUiState,
     progress: DownloadProgress,
-    setUrl: (String) -> Unit,
-    select: (VideoQuality) -> Unit,
-    analyze: () -> Unit,
+    model: VidFetchViewModel,
     download: (VideoInfo, VideoQuality) -> Unit,
-    toggleEntry: (Int) -> Unit,
-    selectAll: (Boolean) -> Unit,
-    downloadBatch: (List<PlaylistEntry>, VideoQuality) -> Unit,
+    downloadBatch: (List<PlaylistDownload>) -> Unit,
+    openDownloads: () -> Unit,
 ) {
     val context = LocalContext.current
     var choosingBatch by rememberSaveable(state.url) { mutableStateOf(false) }
@@ -267,18 +275,18 @@ open class MainActivity : ComponentActivity() {
         }
         OutlinedTextField(
             value = state.url,
-            onValueChange = setUrl,
+            onValueChange = model::setUrl,
             label = { Text("Video or playlist link") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            trailingIcon = { if (state.url.isNotEmpty()) IconButton(onClick = { setUrl("") }) { Icon(Icons.Default.Clear, contentDescription = "Clear link") } },
+            trailingIcon = { if (state.url.isNotEmpty()) IconButton(onClick = { model.setUrl("") }) { Icon(Icons.Default.Clear, contentDescription = "Clear link") } },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(onClick = {
                 val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-                setUrl(clip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+                model.setUrl(clip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
             }) { Text("Paste") }
-            Button(onClick = analyze, enabled = !state.analyzing && !state.updating && !state.importingCookies) { Text("Analyze") }
+            Button(onClick = model::analyze, enabled = !state.analyzing && !state.updating && !state.importingCookies) { Text("Analyze") }
         }
         if (state.analyzing) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Checking available formats…") }
         state.message?.let { MessageCard(it) }
@@ -286,22 +294,48 @@ open class MainActivity : ComponentActivity() {
             Text(playlist.title, style = MaterialTheme.typography.titleLarge)
             if (playlist.incomplete) {
                 MessageCard("The playlist stopped loading. The list may be incomplete.")
-                TextButton(onClick = analyze) { Text("Retry") }
+                TextButton(onClick = model::analyze) { Text("Retry") }
             }
             Text("${state.playlistSelection.size} selected")
             Row {
-                TextButton(onClick = { selectAll(true) }) { Text("Select all") }
-                TextButton(onClick = { selectAll(false) }) { Text("Clear selection") }
+                TextButton(onClick = { model.selectPlaylistAll(true) }) { Text("Select all") }
+                TextButton(onClick = { model.selectPlaylistAll(false) }) { Text("Clear selection") }
             }
             LazyColumn(Modifier.fillMaxWidth().height(320.dp)) {
                 items(playlist.entries, key = { it.index }) { entry ->
                     val checked = entry.index in state.playlistSelection
-                    Row(Modifier.fillMaxWidth().selectable(checked, enabled = entry.url != null,
-                        role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { toggleEntry(entry.index) })
-                        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = checked, onCheckedChange = null, enabled = entry.url != null)
-                        Spacer(Modifier.size(12.dp))
-                        Text(if (entry.url == null) "${entry.title} · Unavailable" else entry.title)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).selectable(checked, enabled = entry.url != null,
+                            role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { model.togglePlaylistEntry(entry.index) }),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Checkbox(checked = checked, onCheckedChange = null, enabled = entry.url != null)
+                            Box(
+                                Modifier.size(64.dp, 40.dp).clip(RoundedCornerShape(6.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AsyncImage(model = entry.thumbnailUrl, contentDescription = null, contentScale = ContentScale.Crop,
+                                    fallback = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Default.Videocam),
+                                    error = androidx.compose.ui.graphics.vector.rememberVectorPainter(Icons.Default.Videocam),
+                                    modifier = Modifier.fillMaxSize())
+                            }
+                            Text(entry.title, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (entry.url != null) {
+                            val override = state.playlistOverrides[entry.index]
+                            val label = when {
+                                override == null -> "Quality"
+                                override.audioOnly -> "Audio"
+                                override.height != null -> "${override.height}p"
+                                else -> "Best"
+                            }
+                            TextButton(onClick = { model.openPlaylistQuality(entry) },
+                                modifier = Modifier.semantics { contentDescription = "Quality for ${entry.title}, $label" }) {
+                                Text(label)
+                            }
+                        } else {
+                            Text("Unavailable", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 8.dp))
+                        }
                     }
                 }
             }
@@ -310,7 +344,7 @@ open class MainActivity : ComponentActivity() {
             }
             if (choosingBatch) AlertDialog(
                 onDismissRequest = { choosingBatch = false },
-                title = { Text("Choose quality") },
+                title = { Text("Batch quality") },
                 text = {
                     Column {
                         listOf(false to "Best available video", true to "Audio only").forEach { (audio, label) ->
@@ -321,6 +355,9 @@ open class MainActivity : ComponentActivity() {
                                 Text(label, Modifier.padding(12.dp))
                             }
                         }
+                        if (state.playlistOverrides.keys.any { it in state.playlistSelection }) {
+                            Text("Individual choices override this setting.", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 },
                 confirmButton = {
@@ -329,17 +366,25 @@ open class MainActivity : ComponentActivity() {
                             choosingBatch = false
                             val quality = if (audioBatch) VideoQuality(null, "Audio only", null, true)
                                 else VideoQuality(null, "Best available video", null)
-                            downloadBatch(playlist.entries.filter { it.index in state.playlistSelection }, quality)
+                            downloadBatch(playlist.downloads(state.playlistSelection, state.playlistOverrides, quality))
                         }
                     }) { Text("Download") }
                 },
                 dismissButton = { TextButton(onClick = { choosingBatch = false }) { Text("Cancel") } },
             )
         }
-        progress.downloads.filter { it.active && it.status != DownloadStatus.QUEUED }.take(2).forEach { DownloadCard(it) }
-        val queued = progress.downloads.count { it.status == DownloadStatus.QUEUED }
-        if (queued > 0) Text("$queued queued")
-        progress.downloads.lastOrNull { !it.unfinished }?.let { DownloadCard(it) }
+        state.playlistQualityPicker?.let { picker ->
+            PlaylistQualityDialog(picker, state.playlistOverrides[picker.entry.index], model)
+        }
+        val transfers = progress.downloads.filter { it.unfinished }
+        if (transfers.isNotEmpty()) {
+            Column {
+                transfers.filter { it.active && it.status != DownloadStatus.QUEUED }
+                    .distinctBy { it.sourceKey }.take(2).forEach { DownloadRow(it) }
+                val queued = transfers.count { it.status == DownloadStatus.QUEUED }
+                TextButton(onClick = openDownloads) { Text(if (queued > 0) "View downloads · $queued queued" else "View downloads") }
+            }
+        }
         state.info?.let { video ->
             Card(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -350,7 +395,7 @@ open class MainActivity : ComponentActivity() {
                     }
                     Text("Quality", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp))
                     qualities(video.formats).forEach { quality ->
-                        Row(Modifier.fillMaxWidth().selectable(selected = state.selected == quality, onClick = { select(quality) }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().selectable(selected = state.selected == quality, onClick = { model.setSelected(quality) }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = state.selected == quality, onClick = null)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(quality.label)
@@ -369,7 +414,49 @@ open class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun DownloadCard(item: DownloadItem) {
+@Composable private fun PlaylistQualityDialog(picker: PlaylistQualityPicker, current: VideoQuality?, model: VidFetchViewModel) {
+    AlertDialog(
+        onDismissRequest = model::closePlaylistQuality,
+        title = { Text("Video quality") },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Text(picker.entry.title, style = MaterialTheme.typography.bodyMedium)
+                QualityOption("Use batch quality", current == null) { model.setPlaylistQuality(null) }
+                picker.choices.orEmpty().forEach { quality ->
+                    QualityOption(quality.label, current == quality) { model.setPlaylistQuality(quality) }
+                }
+                picker.error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { model.openPlaylistQuality(picker.entry) }) { Text("Retry") }
+                }
+                if (picker.choices == null && picker.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = { TextButton(onClick = model::closePlaylistQuality) { Text("Close") } },
+    )
+}
+
+@Composable private fun QualityOption(title: String, selected: Boolean, choose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().selectable(selected, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = choose)
+        .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = null)
+        Text(title, Modifier.padding(start = 12.dp))
+    }
+}
+
+@Composable internal fun TransferSnackbar(progress: DownloadProgress) {
+    val host = remember { SnackbarHostState() }
+    val failure = progress.failure
+    LaunchedEffect(failure?.id) {
+        if (failure != null) {
+            host.showSnackbar("${failure.title}\n${failure.message}", withDismissAction = true, duration = SnackbarDuration.Long)
+            DownloadState.dismissFailure(failure.id)
+        }
+    }
+    SnackbarHost(host)
+}
+
+@Composable private fun DownloadRow(item: DownloadItem) {
     val context = LocalContext.current
     fun command(action: String) {
         try {
@@ -391,18 +478,20 @@ open class MainActivity : ComponentActivity() {
         DownloadStatus.CANCELLED -> "Cancelled"
         else -> "Failed"
     }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("${item.quality} · $label", style = MaterialTheme.typography.bodySmall)
-            val percent = item.percent
-            if (percent != null && item.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
-                LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
-            } else if (item.active && item.status != DownloadStatus.QUEUED) LinearProgressIndicator(Modifier.fillMaxWidth())
-            item.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (item.canCancel) Row {
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${item.quality} · $label", style = MaterialTheme.typography.bodySmall)
+                if (item.status == DownloadStatus.DOWNLOADING) {
+                    val reading = item.transferDetails()
+                    if (reading.isNotBlank()) Text(reading, style = MaterialTheme.typography.bodySmall)
+                }
+                item.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            if (item.canCancel) {
                 if (item.canPause) IconButton(onClick = { command(DownloadService.PAUSE) }) {
-                    Icon(painterResource(android.R.drawable.ic_media_pause), "Pause download")
+                    Icon(painterResource(R.drawable.ic_pause), "Pause download")
                 }
                 if (item.status == DownloadStatus.PAUSED) IconButton(onClick = { command(DownloadService.RESUME) }) {
                     Icon(Icons.Default.PlayArrow, "Resume download")
@@ -411,10 +500,14 @@ open class MainActivity : ComponentActivity() {
                     Text("Restart")
                 }
                 IconButton(onClick = { command(DownloadService.CANCEL) }) {
-                    Icon(Icons.Default.Clear, "Cancel download")
+                    Icon(painterResource(R.drawable.ic_cancel), "Cancel download")
                 }
             }
         }
+        val percent = item.percent
+        if (percent != null && item.status in setOf(DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)) {
+            LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+        } else if (item.active && item.status != DownloadStatus.QUEUED) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
@@ -433,6 +526,9 @@ open class MainActivity : ComponentActivity() {
     var renameItem by remember { mutableStateOf<DownloadedMedia?>(null) }
     var deleteItem by remember { mutableStateOf<DownloadedMedia?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var showWaiting by rememberSaveable { mutableStateOf(false) }
+    val transfers = progress.downloads.filter { it.unfinished }
+    val (running, waiting) = transfers.partition { it.active && it.status != DownloadStatus.QUEUED }
     LazyColumn(modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -454,12 +550,22 @@ open class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (progress.downloads.isNotEmpty()) {
+        if (transfers.isNotEmpty()) {
             item { Text("Transfers", style = MaterialTheme.typography.titleMedium) }
-            items(progress.downloads.sortedBy { !it.unfinished }, key = { "transfer-${it.id}" }) { DownloadCard(it) }
+            items(running, key = { "transfer-${it.id}" }) { DownloadRow(it) }
+            if (waiting.size > 3) {
+                item {
+                    TextButton(onClick = { showWaiting = !showWaiting }) {
+                        Text(if (showWaiting) "Hide waiting downloads" else "Show ${waiting.size} waiting downloads")
+                    }
+                }
+            }
+            if (showWaiting || waiting.size <= 3) {
+                items(waiting, key = { "transfer-${it.id}" }) { DownloadRow(it) }
+            }
             item { Text("Saved files", style = MaterialTheme.typography.titleMedium) }
         }
-        if (!state.downloadsLoading && state.downloads.isEmpty() && !progress.active) item {
+        if (!state.downloadsLoading && state.downloads.isEmpty() && transfers.isEmpty()) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(40.dp))

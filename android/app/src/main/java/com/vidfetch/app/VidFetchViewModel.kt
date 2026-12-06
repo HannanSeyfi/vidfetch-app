@@ -12,12 +12,14 @@ import com.vidfetch.app.data.storage.DownloadedMedia
 import com.vidfetch.app.data.storage.DownloadedMediaRepository
 import com.vidfetch.app.domain.VideoInfo
 import com.vidfetch.app.domain.PlaylistInfo
+import com.vidfetch.app.domain.PlaylistEntry
 import com.vidfetch.app.domain.VideoQuality
 import com.vidfetch.app.domain.qualities
 import com.vidfetch.app.service.DownloadState
 import com.vidfetch.app.service.DownloadItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -25,11 +27,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+data class PlaylistQualityPicker(
+    val entry: PlaylistEntry, val choices: List<VideoQuality>? = null, val error: String? = null,
+)
+
 data class VidFetchUiState(
     val url: String = "",
     val info: VideoInfo? = null,
     val playlist: PlaylistInfo? = null,
     val playlistSelection: Set<Int> = emptySet(),
+    val playlistOverrides: Map<Int, VideoQuality> = emptyMap(),
+    val playlistQualityPicker: PlaylistQualityPicker? = null,
     val selected: VideoQuality? = null,
     val analyzing: Boolean = false,
     val updating: Boolean = false,
@@ -54,6 +62,7 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
     private var lastSharedUrl: String? = null
     internal var pendingDownloads: List<DownloadItem>? = null
     private var inputVersion = 0
+    private var qualityJob: Job? = null
 
     init {
         refreshDownloads()
@@ -76,7 +85,9 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
 
     fun setUrl(url: String) {
         inputVersion++
-        mutable.update { it.copy(url = url, info = null, playlist = null, playlistSelection = emptySet(), selected = null, message = null) }
+        qualityJob?.cancel()
+        mutable.update { it.copy(url = url, info = null, playlist = null, playlistSelection = emptySet(),
+            playlistOverrides = emptyMap(), playlistQualityPicker = null, selected = null, message = null) }
     }
 
     fun acceptSharedUrl(url: String) {
@@ -97,6 +108,38 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
         it.copy(playlistSelection = if (select) it.playlist?.entries.orEmpty().filter { entry -> entry.url != null }.map { entry -> entry.index }.toSet() else emptySet())
     }
 
+    fun openPlaylistQuality(entry: PlaylistEntry) {
+        val url = entry.url ?: return
+        qualityJob?.cancel()
+        val picker = PlaylistQualityPicker(entry)
+        mutable.update { it.copy(playlistQualityPicker = picker) }
+        qualityJob = viewModelScope.launch {
+            val result = try {
+                val choices = qualities(extractor.analyze(url).formats)
+                picker.copy(choices = choices, error = if (choices.isEmpty()) "No downloadable formats found." else null)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                picker.copy(error = friendlyError(error))
+            }
+            mutable.update { if (it.playlistQualityPicker === picker) it.copy(playlistQualityPicker = result) else it }
+        }
+    }
+
+    fun closePlaylistQuality() {
+        qualityJob?.cancel()
+        mutable.update { it.copy(playlistQualityPicker = null) }
+    }
+
+    fun setPlaylistQuality(quality: VideoQuality?) {
+        qualityJob?.cancel()
+        mutable.update {
+            val entry = it.playlistQualityPicker?.entry ?: return@update it
+            val overrides = if (quality == null) it.playlistOverrides - entry.index else it.playlistOverrides + (entry.index to quality)
+            it.copy(playlistOverrides = overrides, playlistQualityPicker = null)
+        }
+    }
+
     fun analyze() {
         val url = state.value.url.trim()
         if (!url.startsWith("https://") && !url.startsWith("http://")) {
@@ -105,8 +148,10 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
         }
         if (state.value.analyzing || state.value.updating || state.value.importingCookies) return
         val version = inputVersion
+        qualityJob?.cancel()
         viewModelScope.launch {
-            mutable.update { it.copy(analyzing = true, info = null, playlist = null, playlistSelection = emptySet(), selected = null, message = null) }
+            mutable.update { it.copy(analyzing = true, info = null, playlist = null, playlistSelection = emptySet(),
+                playlistOverrides = emptyMap(), playlistQualityPicker = null, selected = null, message = null) }
             try {
                 val uri = Uri.parse(url)
                 val host = uri.host?.lowercase().orEmpty()

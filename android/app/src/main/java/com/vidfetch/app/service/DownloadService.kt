@@ -4,9 +4,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.vidfetch.app.data.extractor.RestartRequired
+import com.vidfetch.app.data.extractor.PlaylistResolutionUnavailable
 import com.vidfetch.app.data.extractor.YtDlpRepositoryImpl
 import com.vidfetch.app.data.storage.DownloadedMediaRepository
 import com.vidfetch.app.domain.DownloadStatus.*
@@ -84,9 +86,7 @@ class DownloadService : Service() {
     private fun notify(id: String) {
         val item = DownloadState.item(id) ?: return
         when (item.status) {
-            COMPLETED -> notifier.finished(id, item.title, true)
-            FAILED -> notifier.finished(id, item.title, false)
-            CANCELLED -> notifier.cancel(id)
+            COMPLETED, FAILED, CANCELLED, PAUSED, RESTART_REQUIRED -> notifier.cancel(id)
             else -> notifier.task(item)
         }
     }
@@ -107,7 +107,6 @@ class DownloadService : Service() {
             foreground = false
             stopSelfResult(startId)
         } else if (foreground) {
-            DownloadState.progress.value.downloads.filter { it.status == QUEUED }.forEach { notify(it.id) }
             notifier.refreshSummary()
         }
     }
@@ -143,7 +142,9 @@ class DownloadService : Service() {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            transition(id, FAILED, friendlyError(error))
+            DownloadState.failed(id, friendlyError(error))
+            persist()
+            notify(id)
         }
     }
 
@@ -153,6 +154,7 @@ class DownloadService : Service() {
         var directory: File? = null
         var committed = false
         var lastPercent = item.percent
+        var lastReadingAt: Long? = null
         try {
             val dir = withContext(Dispatchers.IO) { media.jobDirectory(id, create = true) }
             directory = dir
@@ -175,15 +177,19 @@ class DownloadService : Service() {
                         if (workers[id] === work && DownloadState.item(id)?.status == DOWNLOADING) transition(id, MERGING)
                     }
                 },
-                progress = { value ->
-                    scope.launch {
-                        if (workers[id] === work && DownloadState.item(id)?.status == DOWNLOADING) {
-                            val percent = value.coerceIn(0, 99)
-                            if (lastPercent != percent) {
-                                DownloadState.advanced(id, percent)
+                exactHeight = item.exactHeight,
+                onReading = { reading ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (lastReadingAt?.let { now - it < 750L } != true) {
+                        lastReadingAt = now
+                        scope.launch {
+                            if (workers[id] === work && DownloadState.item(id)?.status == DOWNLOADING) {
+                                DownloadState.advanced(id, reading)
                                 notify(id)
-                                if (lastPercent == null || percent / 10 != lastPercent!! / 10) persist()
-                                lastPercent = percent
+                                reading.percent?.let { percent ->
+                                    if (lastPercent?.div(10) != percent / 10) persist()
+                                    lastPercent = percent
+                                }
                             }
                         }
                     }
@@ -206,6 +212,8 @@ class DownloadService : Service() {
             throw error
         } catch (error: RestartRequired) {
             transition(id, RESTART_REQUIRED, "This source needs a fresh download.")
+        } catch (error: PlaylistResolutionUnavailable) {
+            DownloadState.failed(id, "${error.height}p is no longer available. Choose another quality for this video.")
         } catch (error: Exception) {
             if (DownloadState.item(id)?.status == CANCELLING) return
             if (DownloadState.item(id)?.status != PAUSING) {
@@ -226,6 +234,7 @@ class DownloadService : Service() {
         workers.values.forEach { it.cancel() }
         DownloadState.progress.value.downloads.filter { it.active && it.status != CANCELLING }.forEach {
             DownloadState.status(it.id, PAUSED, "Android paused this download. Resume to continue.")
+            notifier.cancel(it.id)
         }
         persist()
         scope.cancel()
@@ -234,6 +243,7 @@ class DownloadService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        workers.keys.forEach(notifier::cancel)
         super.onDestroy()
     }
 
@@ -247,17 +257,19 @@ class DownloadService : Service() {
         private const val ENQUEUE = "com.vidfetch.app.ENQUEUE_DOWNLOADS"
         private const val EXTRA_ID = "download_id"
 
-        fun enqueue(context: Context, items: List<DownloadItem>) {
-            if (items.isEmpty()) return
-            DownloadState.enqueue(items)
+        fun enqueue(context: Context, items: List<DownloadItem>): Int {
+            val fresh = newDownloads(DownloadState.progress.value.downloads, items)
+            if (fresh.isEmpty()) return 0
+            DownloadState.enqueue(fresh)
             try {
                 DownloadState.persist()
                 ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java).setAction(ENQUEUE))
             } catch (error: Exception) {
-                DownloadState.removeQueued(items.mapTo(HashSet()) { it.id })
+                DownloadState.removeQueued(fresh.mapTo(HashSet()) { it.id })
                 runCatching { DownloadState.persist() }
                 throw error
             }
+            return fresh.size
         }
 
         fun command(context: Context, id: String, action: String) {
