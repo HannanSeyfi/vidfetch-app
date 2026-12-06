@@ -8,7 +8,7 @@ VidFetch is a privacy-minded, local-first video and audio downloader for content
 
 Choose the **v8a** APK for most current Android phones (`arm64-v8a`), or **v7a** for 32-bit ARM phones. Android may ask you to allow installation from your browser or file manager. The release page shows the latest published build.
 
-Android 0.4.0 supports individual cancellation, two concurrent downloads with per-transfer progress, and a **Paste link** home-screen widget.
+Android 0.5.0 supports YouTube playlist selection and individual pause, resume, and cancellation. Two downloads can run at once, with individual progress in Downloads and notifications.
 
 ## Platforms
 

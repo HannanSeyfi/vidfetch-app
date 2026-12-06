@@ -4,12 +4,14 @@ import android.content.Context
 import com.vidfetch.app.data.cookies.SiteCookieStore
 import com.vidfetch.app.domain.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 data class DownloadResult(val height: Int?, val file: File)
+internal class RestartRequired : IllegalStateException()
 
 interface YtDlpRepository {
     suspend fun analyze(url: String): VideoInfo
@@ -25,6 +27,65 @@ class YtDlpRepositoryImpl(private val context: Context) : YtDlpRepository {
             extractWithCompatibility(url) { attempt ->
                 parseVideoInfo(ExtractorRuntime.run(context, analysisArguments(cookie, url, attempt.chrome), backend = attempt.backend))
             }
+        }
+    }
+
+    suspend fun analyzePlaylist(url: String): PlaylistInfo = withContext(Dispatchers.IO) {
+        withCookies(url) { cookie ->
+            val args = baseArguments(cookie, false) + listOf(
+                "--yes-playlist", "--flat-playlist", "--lazy-playlist", "--dump-json", "--skip-download", "--", url,
+            )
+            val items = mutableListOf<JSONObject?>()
+            var title = "YouTube playlist"
+            var incomplete = false
+            try {
+                ExtractorRuntime.run(context, args, onLine = { line ->
+                    if (line.startsWith("{")) {
+                        val entry = runCatching { JSONObject(line) }.getOrNull()
+                        entry?.optString("playlist_title")?.takeIf { it.isNotBlank() }?.let { title = it }
+                        items.add(entry)
+                    }
+                })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (items.isEmpty()) throw error
+                incomplete = true
+            }
+            playlistInfo(title, items, incomplete)
+        }
+    }
+
+    internal fun playlistInfo(title: String, items: List<JSONObject?>, incomplete: Boolean): PlaylistInfo =
+        PlaylistInfo(title, items.mapIndexed { index, item ->
+            val id = item?.optString("id").orEmpty()
+            val name = item?.optString("title").orEmpty().ifBlank { "Unavailable video" }
+            val available = id.matches(Regex("[A-Za-z0-9_-]{11}")) &&
+                name !in setOf("[Private video]", "[Deleted video]", "Unavailable video") &&
+                item?.optString("availability") != "private"
+            PlaylistEntry(index, name, if (available) "https://www.youtube.com/watch?v=$id" else null)
+        }, incomplete)
+
+    internal suspend fun downloadManaged(
+        url: String, height: Int?, output: String, audioOnly: Boolean, resume: Boolean, hadProgress: Boolean,
+        preparing: () -> Unit, progress: (Int) -> Unit,
+    ): DownloadResult = withContext(Dispatchers.IO) {
+        try {
+            withCookies(url) { cookie ->
+                extractWithCompatibility(url) { attempt ->
+                    val arguments = downloadArguments(cookie, url, height, output, audioOnly, attempt.chrome)
+                    val result = ExtractorRuntime.run(
+                        context, arguments, progress, attempt.backend,
+                        transfer = File(output).parentFile, hadProgress = hadProgress, resume = resume,
+                        onPreparing = preparing,
+                    )
+                    preparing()
+                    completedDownload(result, output, audioOnly)
+                }
+            }
+        } catch (error: IllegalStateException) {
+            if ("VIDFETCH_RESTART_REQUIRED" in error.message.orEmpty()) throw RestartRequired()
+            throw error
         }
     }
 
@@ -49,6 +110,7 @@ class YtDlpRepositoryImpl(private val context: Context) : YtDlpRepository {
         return baseArguments(cookie, chrome) + restart + processing + listOf(
             "-f", selectorFor(height, url, audioOnly), "-o", outputTemplate,
             "--newline", "--progress", "--progress-template", "download:VIDFETCH_PROGRESS:%(progress._percent_str)s",
+            "--progress-template", "postprocess:VIDFETCH_PREPARING:%(progress.status)s",
             "--print", "after_move:VIDFETCH_HEIGHT:%(height)s",
             "--print", "after_move:VIDFETCH_FILE:%(filepath)j", "--", url,
         )

@@ -11,12 +11,14 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.DocumentsContract
+import android.util.AtomicFile
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import com.vidfetch.app.domain.formatBytes
 import com.vidfetch.app.domain.audioFileExtensions
 import com.vidfetch.app.domain.mediaFileExtensions
 import java.io.File
+import org.json.JSONObject
 
 data class DownloadedMedia(
     val uri: Uri,
@@ -129,18 +131,54 @@ class DownloadedMediaRepository(private val context: Context) {
         return result
     }
 
-    fun workingDirectory(): File {
+    fun jobDirectory(id: String, create: Boolean = false): File {
+        require(java.util.UUID.fromString(id).toString() == id)
         val root = requireNotNull(context.getExternalFilesDir(null)) { "App storage is unavailable." }
-        val workRoot = File(root, "downloads")
-        check(workRoot.isDirectory || workRoot.mkdirs()) { "Could not prepare download storage." }
-        val staleBefore = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-        workRoot.listFiles().orEmpty().filter { it.isDirectory && it.lastModified() < staleBefore }.forEach { it.deleteRecursively() }
-        val folder = File(workRoot, "${System.currentTimeMillis()}-${java.util.UUID.randomUUID()}")
-        check(folder.mkdirs()) { "Could not prepare download storage." }
+        val folder = File(root, "downloads/$id")
+        if (create) check(folder.isDirectory || folder.mkdirs() || folder.isDirectory) { "Could not prepare download storage." }
         return folder
     }
 
-    fun publish(file: File, checkCancelled: () -> Unit = {}) {
+    fun recoverPublication(folder: File): Boolean {
+        val journal = AtomicFile(File(folder, "publication.json"))
+        val record = try {
+            JSONObject(journal.readFully().toString(Charsets.UTF_8))
+        } catch (_: java.io.FileNotFoundException) {
+            return false
+        }
+        val uri = Uri.parse(record.getString("uri"))
+        val committed = if (uri.scheme == "file") {
+            val target = File(requireNotNull(uri.path))
+            if (target.isFile && target.length() == record.getLong("size")) {
+                MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+                true
+            } else {
+                target.delete()
+                false
+            }
+        } else {
+            val pending = resolver.query(uri, arrayOf(MediaStore.Downloads.IS_PENDING), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getInt(0) != 0 else null }
+            if (pending == true) resolver.delete(uri, null, null)
+            pending == false
+        }
+        if (!committed) journal.delete()
+        return committed
+    }
+
+    fun publish(file: File, journalDirectory: File? = null, checkCancelled: () -> Unit = {}) {
+        val journal = journalDirectory?.let { AtomicFile(File(it, "publication.json")) }
+        fun record(uri: Uri) {
+            if (journal == null) return
+            val stream = journal.startWrite()
+            try {
+                stream.write(JSONObject().put("uri", uri.toString()).put("size", file.length()).toString().toByteArray())
+                journal.finishWrite(stream)
+            } catch (error: Exception) {
+                journal.failWrite(stream)
+                throw error
+            }
+        }
         fun copy(stream: java.io.OutputStream) {
             file.inputStream().use { input ->
                 val buffer = ByteArray(65536)
@@ -155,36 +193,50 @@ class DownloadedMediaRepository(private val context: Context) {
         }
         checkCancelled()
         if (Build.VERSION.SDK_INT >= 29) {
-            val displayName = uniqueName(file.name, list().mapTo(HashSet()) { it.title })
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType(file.extension))
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VidFetch/")
-                put(MediaStore.Downloads.IS_PENDING, 1)
+            val uri = synchronized(publicationLock) {
+                val names = list().mapTo(HashSet()) { it.title }
+                names.addAll(listIndexed().map { it.title })
+                val displayName = uniqueName(file.name, names)
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType(file.extension))
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VidFetch/")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                    ?: error("Could not create a Downloads entry.")
             }
-            val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-                ?: error("Could not create a Downloads entry.")
             try {
+                record(uri)
                 val output = resolver.openOutputStream(uri) ?: error("Could not open the Downloads entry.")
                 output.use(::copy)
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
                 check(resolver.update(uri, values, null, null) > 0) { "Could not finalize the download." }
             } catch (error: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
+                journal?.delete()
                 throw error
             }
         } else {
             check(directory.isDirectory || directory.mkdirs()) { "Could not create Downloads/VidFetch." }
             val target = reserveDownloadFile(directory, file.name)
             try {
-                target.outputStream().use(::copy)
+                record(Uri.fromFile(target))
+                target.outputStream().use { output ->
+                    copy(output)
+                    output.fd.sync()
+                }
             } catch (error: Exception) {
                 target.delete()
+                journal?.delete()
                 throw error
             }
             MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
         }
+    }
+
+    private companion object {
+        val publicationLock = Any()
     }
 
     fun rename(item: DownloadedMedia, requestedName: String): Boolean {

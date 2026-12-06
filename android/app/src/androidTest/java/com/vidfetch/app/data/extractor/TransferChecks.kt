@@ -9,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 
 /** Real interpreter processes: cancellation must include descendants, not another job. */
 internal fun checkParallelProcessesAndCancellation() = runBlocking {
@@ -52,5 +53,50 @@ internal fun checkParallelProcessesAndCancellation() = runBlocking {
             second?.cancelAndJoin()
             folder.deleteRecursively()
         }
+    }
+}
+
+internal fun checkManagedResume() = runBlocking {
+    val context = ExtractorInstrumentationRunner.active.targetContext
+    val root = File(context.cacheDir, "resume-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+    try {
+        val source = File(root, "video.mp4")
+        ExtractorRuntime.media(context, "ffmpeg", listOf("-f", "lavfi", "-i", "color=s=160x120:d=1",
+            "-c:v", "mpeg4", source.absolutePath))
+        source.appendBytes(ByteArray(1024 * 1024))
+        val work = File(root, "work").apply { mkdirs() }
+        val output = File(work, "media.%(ext)s").absolutePath
+        val repository = YtDlpRepositoryImpl(context)
+        FixtureServer(root, slow = true).use { server ->
+            val url = "http://127.0.0.1:${server.port}/video.mp4"
+            val receiving = CompletableDeferred<Unit>()
+            val downloading = async {
+                repository.downloadManaged(url, null, output, false, resume = false, hadProgress = false,
+                    preparing = {}) { if (it in 10..80) receiving.complete(Unit) }
+            }
+            try {
+                withTimeout(30_000) { receiving.await() }
+            } finally {
+                downloading.cancelAndJoin()
+            }
+            val partial = work.listFiles().orEmpty().single { it.name.endsWith(".part") }
+            val before = partial.readBytes()
+            assertTrue(before.size in 1 until source.length().toInt())
+            server.rangesAllowed = false
+            val rejected = runCatching {
+                repository.downloadManaged(url, null, output, false, resume = true, hadProgress = true, preparing = {}) {}
+            }.exceptionOrNull()
+            assertTrue("Expected restart prompt, received $rejected", rejected is RestartRequired)
+            assertArrayEquals(before, partial.readBytes())
+            server.rangeStarts.clear()
+            server.rangesAllowed = true
+            val completed = withTimeout(45_000) {
+                repository.downloadManaged(url, null, output, false, resume = true, hadProgress = true, preparing = {}) {}
+            }
+            assertTrue("The server never received a nonzero range", server.rangeStarts.any { it > 0 })
+            assertArrayEquals(source.readBytes(), completed.file.readBytes())
+        }
+    } finally {
+        root.deleteRecursively()
     }
 }
