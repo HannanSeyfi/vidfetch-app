@@ -21,6 +21,27 @@ class ExtractorRuntimeTest {
     @Test fun downloadsReflectCopiedMovedRestoredAndDeletedFiles() { checkDownloadsFolderContents() }
     @Test fun sharedLinkAudioSelectionDownloadsThroughService() { checkSharedLinkAudioDownload() }
     @Test fun parallelRequestsAndCancellationAreIsolated() { checkParallelProcessesAndCancellation() }
+    @Test fun managedDownloadResumesAtNonzeroOffsetAndProtectsPartialFiles() { checkManagedResume() }
+    @Test fun foregroundQueueReleasesPausedSlotAndCancelsOnlyRequestedJob() { checkDownloadQueueControls() }
+
+    @Test fun playlistKeepsDuplicatePositionsAndUnavailableEntries() {
+        val rows = JSONArray("""
+            [
+                {"id":"abcdefghijk","title":"Same title"},
+                {"id":"abcdefghijk","title":"Same title"},
+                {"id":"lmnopqrstuv","title":"[Private video]","availability":"private"},
+                null
+            ]
+        """.trimIndent())
+        val playlist = YtDlpRepositoryImpl(context).playlistInfo("My list", (0 until rows.length()).map(rows::optJSONObject), true)
+        assertEquals("My list", playlist.title)
+        assertEquals(listOf(0, 1, 2, 3), playlist.entries.map { it.index })
+        assertEquals(playlist.entries[0].url, playlist.entries[1].url)
+        assertNotNull(playlist.entries[0].url)
+        assertNull(playlist.entries[2].url)
+        assertNull(playlist.entries[3].url)
+        assertTrue(playlist.incomplete)
+    }
 
     @Test fun mediaProcessesDoNotInheritPythonLibraries() = runBlocking {
         for (backend in ExtractorBackend.entries) {
@@ -317,16 +338,18 @@ class ExtractorRuntimeTest {
     }
 }
 
-internal class FixtureServer(private val folder: File) : AutoCloseable {
+internal class FixtureServer(private val folder: File, private val slow: Boolean = false) : AutoCloseable {
     private val server = ServerSocket(0)
     val port: Int get() = server.localPort
+    @Volatile var rangesAllowed = true
+    val rangeStarts = java.util.concurrent.ConcurrentLinkedQueue<Int>()
     private val worker = thread(isDaemon = true) {
         while (!server.isClosed) {
             runCatching {
                 server.accept().use { socket ->
                     val reader = socket.getInputStream().bufferedReader()
                     val request = reader.readLine().split(' ')
-                    while (!reader.readLine().isNullOrEmpty()) { }
+                    val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
                     val file = File(folder, request[1].substringBefore('?').removePrefix("/"))
                     val valid = file.canonicalPath.startsWith(folder.canonicalPath + File.separator) && file.isFile
                     val bytes = if (valid) file.readBytes() else byteArrayOf()
@@ -336,9 +359,20 @@ internal class FixtureServer(private val folder: File) : AutoCloseable {
                         "session.html" -> "Set-Cookie: loid=synthetic-loid; Domain=.reddit.com; Path=/\r\n"
                         else -> ""
                     }
-                    val header = "HTTP/1.1 ${if (valid) "200 OK" else "404 Not Found"}\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n${canonical}Connection: close\r\n\r\n"
-                    socket.getOutputStream().write(header.toByteArray())
-                    if (request[0] != "HEAD") socket.getOutputStream().write(bytes)
+                    val requested = headers.firstNotNullOfOrNull { Regex("Range: bytes=(\\d+)-.*", RegexOption.IGNORE_CASE).matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+                    if (requested != null) rangeStarts.add(requested)
+                    val start = requested?.takeIf { rangesAllowed && it in bytes.indices } ?: 0
+                    val status = if (!valid) "404 Not Found" else if (start > 0) "206 Partial Content" else "200 OK"
+                    val range = if (start > 0) "Content-Range: bytes $start-${bytes.lastIndex}/${bytes.size}\r\n" else ""
+                    val header = "HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${bytes.size - start}\r\n$range${canonical}Connection: close\r\n\r\n"
+                    val output = socket.getOutputStream()
+                    output.write(header.toByteArray())
+                    if (request[0] != "HEAD") {
+                        if (slow) for (offset in start until bytes.size step 4096) {
+                            output.write(bytes, offset, minOf(4096, bytes.size - offset))
+                            Thread.sleep(12)
+                        } else output.write(bytes, start, bytes.size - start)
+                    }
                 }
             }
         }

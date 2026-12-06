@@ -12,10 +12,14 @@ import androidx.core.app.NotificationCompat
 import com.vidfetch.app.MainActivity
 import com.vidfetch.app.service.DownloadService
 import com.vidfetch.app.service.DownloadState
+import com.vidfetch.app.service.DownloadItem
+import com.vidfetch.app.domain.DownloadStatus.*
 
 class DownloadNotifier(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
-    private fun open() = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun open() = PendingIntent.getActivity(context, 0,
+        Intent(context, MainActivity::class.java).setAction(MainActivity.OPEN_DOWNLOADS),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     fun summary(): Notification {
         ensureChannel()
@@ -30,17 +34,36 @@ class DownloadNotifier(private val context: Context) {
 
     fun refreshSummary() = manager.notify(ID, summary())
 
-    fun task(id: String, title: String, text: String, progress: Int?) {
+    fun task(item: DownloadItem) {
         ensureChannel()
-        val cancel = PendingIntent.getService(context, 0,
-            DownloadService.cancelIntent(context, id).setData(Uri.parse("vidfetch://cancel/$id")),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        manager.notify(id, TASK_ID, NotificationCompat.Builder(context, CHANNEL)
+        val id = item.id
+        fun command(action: String) = PendingIntent.getService(context, 0,
+            DownloadService.commandIntent(context, id, action).setData(Uri.parse("vidfetch://download/$id/$action")),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = when (item.status) {
+            QUEUED -> "Waiting for a download slot"
+            DOWNLOADING -> item.percent?.let { "Downloading · $it%" } ?: "Downloading"
+            PAUSING -> "Pausing…"
+            PAUSED -> item.percent?.let { "Paused at $it%" } ?: "Paused"
+            RESTART_REQUIRED -> "Restart required"
+            MERGING -> "Preparing…"
+            SAVING -> "Saving to Downloads/VidFetch…"
+            CANCELLING -> "Cancelling…"
+            else -> ""
+        }
+        val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title).setContentText(text).setContentIntent(open())
-            .setProgress(100, progress ?: 0, progress == null)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancel)
-            .setGroup(GROUP).setOngoing(true).setOnlyAlertOnce(true).build())
+            .setContentTitle(item.title).setContentText(text).setContentIntent(open())
+            .setGroup(GROUP).setOngoing(item.active).setOnlyAlertOnce(true)
+        if (item.status == DOWNLOADING || item.status == PAUSED && item.percent != null) {
+            builder.setProgress(100, item.percent ?: 0, item.percent == null)
+        }
+        if (item.canPause) builder.addAction(android.R.drawable.ic_media_pause, "Pause", command(DownloadService.PAUSE))
+        if (item.status == PAUSED || item.status == RESTART_REQUIRED) {
+            builder.addAction(android.R.drawable.ic_media_play, "Open Downloads", open())
+        }
+        if (item.canCancel) builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", command(DownloadService.CANCEL))
+        manager.notify(id, TASK_ID, builder.build())
     }
 
     fun cancel(id: String) = manager.cancel(id, TASK_ID)

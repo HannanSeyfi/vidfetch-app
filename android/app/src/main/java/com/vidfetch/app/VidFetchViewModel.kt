@@ -11,9 +11,11 @@ import com.vidfetch.app.data.cookies.SiteCookieStore
 import com.vidfetch.app.data.storage.DownloadedMedia
 import com.vidfetch.app.data.storage.DownloadedMediaRepository
 import com.vidfetch.app.domain.VideoInfo
+import com.vidfetch.app.domain.PlaylistInfo
 import com.vidfetch.app.domain.VideoQuality
 import com.vidfetch.app.domain.qualities
 import com.vidfetch.app.service.DownloadState
+import com.vidfetch.app.service.DownloadItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +28,8 @@ import kotlinx.coroutines.withContext
 data class VidFetchUiState(
     val url: String = "",
     val info: VideoInfo? = null,
+    val playlist: PlaylistInfo? = null,
+    val playlistSelection: Set<Int> = emptySet(),
     val selected: VideoQuality? = null,
     val analyzing: Boolean = false,
     val updating: Boolean = false,
@@ -48,6 +52,8 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
     val state = mutable.asStateFlow()
     private var refreshGeneration = 0
     private var lastSharedUrl: String? = null
+    internal var pendingDownloads: List<DownloadItem>? = null
+    private var inputVersion = 0
 
     init {
         refreshDownloads()
@@ -69,7 +75,8 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setUrl(url: String) {
-        mutable.update { it.copy(url = url, info = null, selected = null, message = null) }
+        inputVersion++
+        mutable.update { it.copy(url = url, info = null, playlist = null, playlistSelection = emptySet(), selected = null, message = null) }
     }
 
     fun acceptSharedUrl(url: String) {
@@ -81,6 +88,15 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
 
     fun setSelected(quality: VideoQuality) { mutable.update { it.copy(selected = quality) } }
 
+    fun togglePlaylistEntry(index: Int) = mutable.update {
+        val selected = it.playlistSelection
+        it.copy(playlistSelection = if (index in selected) selected - index else selected + index)
+    }
+
+    fun selectPlaylistAll(select: Boolean) = mutable.update {
+        it.copy(playlistSelection = if (select) it.playlist?.entries.orEmpty().filter { entry -> entry.url != null }.map { entry -> entry.index }.toSet() else emptySet())
+    }
+
     fun analyze() {
         val url = state.value.url.trim()
         if (!url.startsWith("https://") && !url.startsWith("http://")) {
@@ -88,17 +104,24 @@ class VidFetchViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (state.value.analyzing || state.value.updating || state.value.importingCookies) return
+        val version = inputVersion
         viewModelScope.launch {
-            mutable.update { it.copy(analyzing = true, info = null, selected = null, message = null) }
+            mutable.update { it.copy(analyzing = true, info = null, playlist = null, playlistSelection = emptySet(), selected = null, message = null) }
             try {
-                val info = extractor.analyze(url)
-                if (state.value.url.trim() == url) {
-                    mutable.update { it.copy(info = info, selected = qualities(info.formats).firstOrNull()) }
+                val uri = Uri.parse(url)
+                val host = uri.host?.lowercase().orEmpty()
+                val playlist = (host == "youtube.com" || host.endsWith(".youtube.com")) && uri.path == "/playlist" && !uri.getQueryParameter("list").isNullOrBlank()
+                if (playlist) {
+                    val info = extractor.analyzePlaylist(url)
+                    if (inputVersion == version) mutable.update { it.copy(playlist = info, message = if (info.entries.isEmpty()) "This playlist has no videos." else null) }
+                } else {
+                    val info = extractor.analyze(url)
+                    if (inputVersion == version) mutable.update { it.copy(info = info, selected = qualities(info.formats).firstOrNull()) }
                 }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                mutable.update { it.copy(message = friendlyError(error)) }
+                if (inputVersion == version) mutable.update { it.copy(message = friendlyError(error)) }
             } finally {
                 mutable.update { it.copy(analyzing = false) }
             }

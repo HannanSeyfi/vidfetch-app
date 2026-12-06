@@ -1,10 +1,14 @@
 # VidFetch for Android
 
-Native Kotlin/Jetpack Compose implementation for Android 7.0+ (minSdk 24), compiled and targeted at API 36. Version 0.4.0 uses a ViewModel, a foreground download service, and local on-device extraction through `YtDlpRepository`.
+Native Kotlin/Jetpack Compose implementation for Android 7.0+ (minSdk 24), compiled and targeted at API 36. VidFetch uses a ViewModel, a foreground download service, and local on-device extraction through `YtDlpRepository`.
 
 ## Downloads and home-screen widget
 
-Two downloads run at once; further downloads wait for a slot. Home and Downloads show each transfer's title, chosen quality, progress, queued/saving state, and its own Cancel button. You can analyze another link and add another video or audio download while transfers continue. Notification controls also cancel individual downloads. Cancelling one transfer stops its extractor and media subprocesses, removes temporary files and any unfinished public Downloads entry, and leaves the other transfers running. Completed and failed transfers remain visible in the current process; saved files remain available after restarting the app. Files with the same name are saved separately.
+Paste or share a YouTube playlist link, tap **Analyze**, and check the videos to save. **Select all** selects every available video. Tap **Download selected**, then choose **Best available video** or **Audio only**. Regular YouTube watch links open the individual video picker. Private or deleted videos that YouTube identifies are disabled.
+
+Two transfers can run at once. Each video has its own row in **Downloads**. You can analyze and queue a new link while downloads continue. The queue rotates between submissions so a playlist does not need to finish before a standalone video gets a turn.
+
+Tap **Pause** to hold a queued or downloading video and keep its partial files. Tap **Resume** to return it to the queue. If the source or partial files no longer support resuming, the row shows **Restart required**. Tap **Restart** to begin that video again. **Cancel** removes the job and its unfinished files without affecting other transfers. The app restores unfinished jobs when you reopen it. Select the jobs you want to resume. Saved files remain available in Downloads/VidFetch.
 
 Long-press the Android home screen, choose Widgets, and add **VidFetch · Paste link**. Copy a video link and tap **Paste link** to open a compact native window with the copied text, Analyze, quality selection and Download controls. Clipboard reading happens once the window has focus. Android widgets cannot contain normal editable text fields. The window can be closed while downloads continue in the foreground service.
 
@@ -77,6 +81,6 @@ The runtime payload comes from a pinned upstream contribution that has not yet m
 
 Website support and availability can change. Regional restrictions, authentication, IP reputation and DRM can prevent downloads. Colab and a phone may receive different responses from the same site.
 
-Downloads do not resume after a force-stop, reboot or process termination. Folder access must be granted again after reinstalling or revoking its system permission.
+After a force-stop, reboot, or process termination, resume unfinished jobs from Downloads. Folder access must be granted again after reinstalling or revoking its system permission.
 
 0.3.9 adds cookie alias/expiry checks, request-profile and bounded retry tests, distinct session/rate-limit errors, and on-device checks that the current runtime supports Chrome impersonation and the compatibility runtime retains its supported default profile. Live verification still depends on the actual phone/network and user-provided sessions.

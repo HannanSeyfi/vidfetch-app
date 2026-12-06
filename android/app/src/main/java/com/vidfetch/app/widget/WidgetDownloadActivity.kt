@@ -49,7 +49,7 @@ class WidgetDownloadActivity : MainActivity() {
             androidx.compose.material3.Surface {
                 Column(Modifier.fillMaxSize()) {
                     TextButton(onClick = ::finish) { Text("Close") }
-                    HomeScreen(Modifier.weight(1f), state, progress, model::setUrl, model::setSelected, model::analyze, ::beginDownload)
+                    HomeScreen(Modifier.weight(1f), state, progress, model::setUrl, model::setSelected, model::analyze, ::beginDownload, model::togglePlaylistEntry, model::selectPlaylistAll, ::beginBatch)
                 }
             }
         }

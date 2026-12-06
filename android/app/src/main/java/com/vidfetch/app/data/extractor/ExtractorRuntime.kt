@@ -33,13 +33,23 @@ internal object ExtractorRuntime {
     private var initialized = false
     private var compatibilityInitialized = false
 
-    suspend fun run(context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null, backend: ExtractorBackend = ExtractorBackend.CURRENT): String = withContext(Dispatchers.IO) {
+    suspend fun run(
+        context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null,
+        backend: ExtractorBackend = ExtractorBackend.CURRENT, transfer: File? = null,
+        hadProgress: Boolean = false, resume: Boolean = false, onPreparing: (() -> Unit)? = null,
+        onLine: ((String) -> Unit)? = null,
+    ): String = withContext(Dispatchers.IO) {
         operations.withPermit {
             mutex.withLock {
                 prepare(context)
                 if (backend == ExtractorBackend.COMPATIBILITY) prepareCompatibility(context)
             }
-            execute(context, listOf(engineFile(context).absolutePath) + arguments, progress, backend)
+            val engine = listOf(engineFile(context).absolutePath)
+            val command = if (transfer == null) engine else {
+                listOf(File(root(context), "startup/vidfetch_transfer.py").absolutePath) +
+                    engine + listOf(transfer.absolutePath, resume.toString(), hadProgress.toString())
+            }
+            execute(context, command + arguments, progress, backend, onPreparing, onLine)
         }
     }
 
@@ -171,6 +181,9 @@ internal object ExtractorRuntime {
         val hook = File(startup, "sitecustomize.install")
         context.resources.openRawResource(R.raw.sitecustomize).use { input -> hook.outputStream().use { input.copyTo(it) } }
         replace(hook, File(startup, "sitecustomize.py"))
+        val transfer = File(startup, "vidfetch_transfer.install")
+        context.resources.openRawResource(R.raw.vidfetch_transfer).use { input -> transfer.outputStream().use { input.copyTo(it) } }
+        replace(transfer, File(startup, "vidfetch_transfer.py"))
         val plugin = File(pluginDirectory(context), "vidfetch/yt_dlp_plugins/extractor/reddit_public.py")
         plugin.parentFile!!.mkdirs()
         val pluginInstall = File(plugin.parentFile, "reddit_public.install")
@@ -222,7 +235,8 @@ internal object ExtractorRuntime {
         }
     }.getOrNull()
 
-    private suspend fun execute(context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null, backend: ExtractorBackend = ExtractorBackend.CURRENT): String {
+    private suspend fun execute(context: Context, arguments: List<String>, progress: ((Int) -> Unit)? = null, backend: ExtractorBackend = ExtractorBackend.CURRENT,
+        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null): String {
         val compatible = backend == ExtractorBackend.COMPATIBILITY
         val runtimeRoot = if (compatible) compatibilityRoot(context) else root(context)
         val native = File(context.applicationInfo.nativeLibraryDir)
@@ -245,10 +259,11 @@ internal object ExtractorRuntime {
             put("TMPDIR", context.cacheDir.absolutePath)
             put("PATH", "${native.absolutePath}:${python.absolutePath}/bin:${get("PATH").orEmpty()}")
         }
-        return executeProcess(builder, progress)
+        return executeProcess(builder, progress, onPreparing, onLine)
     }
 
-    private suspend fun executeProcess(builder: ProcessBuilder, progress: ((Int) -> Unit)? = null): String = runInterruptible {
+    private suspend fun executeProcess(builder: ProcessBuilder, progress: ((Int) -> Unit)? = null,
+        onPreparing: (() -> Unit)? = null, onLine: ((String) -> Unit)? = null): String = runInterruptible {
         val process = builder.start()
         val group = AtomicInteger(0)
         val groupReady = CountDownLatch(1)
@@ -262,6 +277,10 @@ internal object ExtractorRuntime {
                         groupReady.countDown()
                     } else if (line.startsWith("VIDFETCH_PROGRESS:")) {
                         Regex("([0-9.]+)%").find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.toInt()?.let { progress?.invoke(it.coerceIn(0, 100)) }
+                    } else if (line.startsWith("VIDFETCH_PREPARING:")) {
+                        onPreparing?.invoke()
+                    } else if (onLine != null) {
+                        onLine(line)
                     } else if (out.length < 10_000_000) out.appendLine(line)
                 } } }
             },

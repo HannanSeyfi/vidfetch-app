@@ -6,6 +6,41 @@ import org.junit.Test
 import kotlin.concurrent.thread
 
 class DownloadStateTest {
+    @Test fun newSingleSubmissionTakesATurnAheadOfPlaylistAndPausedRowsStayHeld() {
+        val tracker = DownloadTracker()
+        val scheduler = DownloadScheduler()
+        tracker.enqueue((1..4).map { DownloadItem("p$it", "Video $it", "Best", group = "playlist") })
+        val first = requireNotNull(scheduler.next(tracker.progress.value.downloads))
+        tracker.status(first.id, DownloadStatus.DOWNLOADING)
+        val second = requireNotNull(scheduler.next(tracker.progress.value.downloads))
+        tracker.status(second.id, DownloadStatus.DOWNLOADING)
+        tracker.status(first.id, DownloadStatus.PAUSED)
+        tracker.status("p3", DownloadStatus.PAUSED)
+        tracker.queued("single", "Standalone", "720p")
+        assertEquals("single", scheduler.next(tracker.progress.value.downloads)?.id)
+        tracker.status("single", DownloadStatus.DOWNLOADING)
+        assertEquals("p4", scheduler.next(tracker.progress.value.downloads)?.id)
+        tracker.requeue(first.id, restart = false)
+        assertEquals(true, tracker.item(first.id)?.resume)
+        assertEquals(DownloadStatus.PAUSED, tracker.item("p3")?.status)
+    }
+
+    @Test fun restartRequiredNeedsExplicitRestartAndPauseIgnoresLateProgress() {
+        val tracker = DownloadTracker()
+        tracker.queued("video", "Video", "Best")
+        tracker.status("video", DownloadStatus.DOWNLOADING)
+        tracker.advanced("video", 52)
+        tracker.status("video", DownloadStatus.PAUSING)
+        tracker.advanced("video", 53)
+        assertEquals(52, tracker.item("video")?.percent)
+        tracker.status("video", DownloadStatus.RESTART_REQUIRED)
+        tracker.requeue("video", restart = false)
+        assertEquals(DownloadStatus.RESTART_REQUIRED, tracker.item("video")?.status)
+        tracker.requeue("video", restart = true)
+        assertEquals(DownloadStatus.QUEUED, tracker.item("video")?.status)
+        assertEquals(true, tracker.item("video")?.restart)
+        assertNull(tracker.item("video")?.percent)
+    }
     @Test fun cancellingOneTransferLeavesTheOthersActive() {
         val tracker = DownloadTracker()
         tracker.queued("a", "First", "720p")
