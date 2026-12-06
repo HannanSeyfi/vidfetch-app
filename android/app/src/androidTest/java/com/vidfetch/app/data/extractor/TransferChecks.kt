@@ -92,7 +92,8 @@ internal fun checkManagedResume() = runBlocking {
             }
             val partial = work.listFiles().orEmpty().single { it.name.endsWith(".part") }
             val before = partial.readBytes()
-            assertTrue(before.size in 1 until source.length().toInt())
+            assertTrue("Paused file has ${before.size} of ${source.length()} bytes",
+                before.size in 1 until source.length().toInt())
             server.rangesAllowed = false
             val rejected = runCatching {
                 repository.downloadManaged(url, null, output, false, resume = true, hadProgress = true, preparing = {}) {}
@@ -158,7 +159,7 @@ internal fun checkDownloadQueueControls() = runBlocking {
         await { DownloadState.item(ids[0])?.status == PAUSED && DownloadState.item(ids[2])?.status == DOWNLOADING }
         val partial = media.jobDirectory(ids[0]).listFiles().orEmpty().single { it.name.endsWith(".part") }
         val offset = partial.length()
-        assertTrue(offset > 0)
+        assertTrue("Paused queue item has no saved bytes: ${DownloadState.item(ids[0])}", offset > 0)
 
         send(1, DownloadService.CANCEL)
         await { DownloadState.item(ids[1])?.status == CANCELLED }

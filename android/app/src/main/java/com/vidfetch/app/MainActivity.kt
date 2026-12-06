@@ -443,11 +443,6 @@ open class MainActivity : ComponentActivity() {
                 TextButton(onClick = refresh, enabled = !state.downloadsLoading) { Text("Refresh") }
             }
         }
-        if (progress.downloads.isNotEmpty()) {
-            item { Text("Transfers", style = MaterialTheme.typography.titleMedium) }
-            items(progress.downloads.sortedBy { !it.unfinished }, key = { "transfer-${it.id}" }) { DownloadCard(it) }
-            item { Text("Saved files", style = MaterialTheme.typography.titleMedium) }
-        }
         if (state.downloadsLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         state.downloadsMessage?.let { message -> item { MessageCard(message) } }
         if (Build.VERSION.SDK_INT >= 29 && !state.downloadsFolderConnected) item {
@@ -458,6 +453,11 @@ open class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = connectFolder) { Text("Allow folder access") }
                 }
             }
+        }
+        if (progress.downloads.isNotEmpty()) {
+            item { Text("Transfers", style = MaterialTheme.typography.titleMedium) }
+            items(progress.downloads.sortedBy { !it.unfinished }, key = { "transfer-${it.id}" }) { DownloadCard(it) }
+            item { Text("Saved files", style = MaterialTheme.typography.titleMedium) }
         }
         if (!state.downloadsLoading && state.downloads.isEmpty() && !progress.active) item {
             Card(Modifier.fillMaxWidth()) {

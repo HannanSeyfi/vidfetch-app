@@ -72,17 +72,38 @@ def checkpoint_fragment(downloader, ctx):
 
 FragmentFD._write_ytdl_file = checkpoint_fragment
 
+class PartialStream:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, data):
+        # Android can stop the interpreter as soon as it reads a progress event.
+        # Make those bytes available to the next interpreter before reporting progress.
+        written = self.stream.write(data)
+        self.stream.flush()
+        return written
+
+
+open_file = FileDownloader.sanitize_open
+
+
+def open_partial(downloader, name, mode):
+    partial = name.endswith('.part') and mode in ('ab', 'wb')
+    if resuming and partial and mode == 'wb':
+        path = Path(name)
+        if path.is_file() and path.stat().st_size:
+            restart_required()
+    stream, name = open_file(downloader, name, mode)
+    return (PartialStream(stream) if partial else stream), name
+
+
+FileDownloader.sanitize_open = open_partial
+
 if resuming:
     FileDownloader.report_unable_to_resume = restart_required
-    open_file = FileDownloader.sanitize_open
-
-    def checked_open(downloader, name, mode):
-        path = Path(name)
-        if mode.startswith('w') and name.endswith('.part') and path.is_file() and path.stat().st_size:
-            restart_required()
-        return open_file(downloader, name, mode)
-
-    FileDownloader.sanitize_open = checked_open
     prepare_fragment = FragmentFD._prepare_frag_download
 
     def checked_fragment(downloader, ctx):
