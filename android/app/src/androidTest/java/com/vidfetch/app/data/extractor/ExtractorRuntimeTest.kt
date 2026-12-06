@@ -22,6 +22,7 @@ class ExtractorRuntimeTest {
     @Test fun sharedLinkAudioSelectionDownloadsThroughService() { checkSharedLinkAudioDownload() }
     @Test fun parallelRequestsAndCancellationAreIsolated() { checkParallelProcessesAndCancellation() }
     @Test fun managedDownloadResumesAtNonzeroOffsetAndProtectsPartialFiles() { checkManagedResume() }
+    @Test fun foregroundQueueReleasesPausedSlotAndCancelsOnlyRequestedJob() { checkDownloadQueueControls() }
 
     @Test fun playlistKeepsDuplicatePositionsAndUnavailableEntries() {
         val rows = JSONArray("""
